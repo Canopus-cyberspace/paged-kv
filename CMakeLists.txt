@@ -14,3 +14,4 @@ add_test(NAME paged-kv-tests COMMAND paged-kv-tests "${CMAKE_CURRENT_SOURCE_DIR}
 add_executable(registry-probe labs/request_kv_cuda/registry_probe.cpp)
 target_compile_features(registry-probe PRIVATE cxx_std_17)
 target_link_libraries(registry-probe PRIVATE CUDA::cudart CUDA::cuda_driver CUDA::nvrtc Threads::Threads)
+add_test(NAME registry-probe COMMAND registry-probe "${CMAKE_CURRENT_SOURCE_DIR}/labs/kv_cuda/device.cu")

@@ -52,6 +52,35 @@ int main(int argc,char**argv){
             m.release("current");require(m.state().identities.size()<=3,"evicted prefix identity retained forever");
         }
     });
+    test("eviction-keeps-unrelated-canonical-prefix-reusable", [&] {
+        Stream stream;
+        Manager manager(2, 2, 1, 3, source);
+        Fixture evicted({1, 2, 3}, 101);
+        Fixture kept({4, 5, 6}, 102);
+        manager.open("first", evicted.tokens, evicted.salt);
+        require(manager.reserve("first", 2), "first page");
+        write(manager, "first", evicted, stream.value);
+        manager.open("second", kept.tokens, kept.salt);
+        require(manager.reserve("second", 2), "second page");
+        write(manager, "second", kept, stream.value);
+        const auto previous = manager.state().identities;
+        manager.release("first");
+        manager.release("second");
+
+        manager.open("replacement", {7, 8, 9}, 103);
+        require(manager.reserve("replacement", 2), "replacement page");
+        const auto remaining = manager.state().identities;
+        request_cuda::Identity kept_prefix{kept.salt, {4, 5}};
+        require(remaining.size() == 1 && remaining.at(kept_prefix) == previous.at(kept_prefix),
+                "reuse erased an unrelated canonical page");
+        manager.release("replacement");
+
+        manager.open("reuse", kept.tokens, kept.salt);
+        require(manager.reserve("reuse", 3), "reused prefix and private tail");
+        require(manager.state().requests.at("reuse").prefix_hits == 1, "canonical page not reusable");
+        write(manager, "reuse", kept, stream.value);
+        decode(manager, "reuse", kept, stream.value);
+    });
     test("capacity-refusal-new-request-no-device-work",[&]{Manager m(1,2,1,3,source);m.open("A",{1,2,3,4,5},1);auto before=m.state();auto k=trace::kernels.load(),c=trace::copies.load();require(!m.reserve("A",5)&&m.state()==before,"impossible reservation state");require(k==trace::kernels&&c==trace::copies,"failure wrote device");});
     test("capacity-refusal-growth-keeps-existing-computed-prefix",[&]{Stream s;Manager m(2,2,1,3,source);Fixture f({1,2,3,4,5},14);m.open("A",f.tokens,14);m.reserve("A",2);write(m,"A",f,s.value);auto before=m.state();require(!m.reserve("A",5)&&m.state()==before,"grow refusal changed old prefix");decode(m,"A",f,s.value);});
     test("same-target-and-write-noop",[&]{Stream s;Manager m(2,2,1,3,source);Fixture f({1,2,3},15);m.open("A",f.tokens,15);m.reserve("A",2);auto before=m.state();require(m.reserve("A",2)&&m.state()==before,"same-target changed metadata");write(m,"A",f,s.value);before=m.state();auto k=trace::kernels.load(),c=trace::copies.load();m.write("A",nullptr,nullptr,s.value);require(m.state()==before&&k==trace::kernels&&c==trace::copies,"completed write was not no-op");});

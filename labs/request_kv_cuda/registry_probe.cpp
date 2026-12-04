@@ -10,7 +10,9 @@ int main(int argc,char**argv){
             write(manager,"current",f,stream.value);decode(manager,"current",f,stream.value);manager.release("current");
             maximum=std::max(maximum,manager.state().identities.size());
         }
-        std::cout<<"REGISTRY_TRACE generations=32 capacity=3 final_keys="<<manager.state().identities.size()
+        auto final_keys = manager.state().identities.size();
+        require(final_keys == 2 && maximum == 2, "only the latest two full pages should remain canonical");
+        std::cout<<"REGISTRY_TRACE generations=32 capacity=3 final_keys="<<final_keys
                  <<" max_keys="<<maximum<<" checked_actual_outputs="<<checked_outputs<<" real_CUDA=1\n";
     }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}
 }

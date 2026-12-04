@@ -39,18 +39,36 @@ class Manager {
     kv207::Pool pool_;
     std::size_t block_size_,width_;
     std::map<std::string,Request> requests_;
-    std::map<Identity,std::uint64_t> identities_;
+    using IdentityMap = std::map<Identity, std::uint64_t>;
+    IdentityMap identities_;
+    // Iterators stay valid until their canonical entry is erased.
+    std::map<std::uint64_t, IdentityMap::iterator> identities_by_id_;
     std::uint64_t next_=1;
     std::size_t blocks_for(std::size_t tokens) const {return tokens/block_size_+std::size_t(tokens%block_size_!=0);}
     Identity identity(const Request& r,std::size_t block) const {
         return {r.salt,std::vector<int>(r.tokens.begin(),r.tokens.begin()+(block+1)*block_size_)};
     }
-    void forget_evicted_identities(){
-        for(auto key=identities_.begin();key!=identities_.end();){
-            auto canonical=pool_.find_cached(key->second);
-            if(canonical)++key;
-            else key=identities_.erase(key);
+    void forget_evicted_identities(const std::vector<std::uint64_t>& evicted) {
+        for (auto id : evicted) {
+            auto entry = identities_by_id_.find(id);
+            if (entry == identities_by_id_.end()) continue;
+            identities_.erase(entry->second);
+            identities_by_id_.erase(entry);
         }
+    }
+    void publish_prefix(const Request& request, std::size_t block) {
+        auto [entry, inserted] = identities_.emplace(identity(request, block), next_);
+        // Keep the first canonical page when requests computed duplicate copies.
+        if (!inserted) return;
+        try {
+            identities_by_id_.emplace(next_, entry);
+            pool_.publish(request.blocks[block], next_);
+        } catch (...) {
+            identities_by_id_.erase(next_);
+            identities_.erase(entry);
+            throw;
+        }
+        ++next_;
     }
 public:
     Manager(int capacity,int block_size,int heads,int dimension,const std::string& source)
@@ -79,11 +97,12 @@ public:
             }
         }
         const auto fresh=needed-r.blocks.size()-hits.size();
-        auto allocated=pool_.allocate(fresh);
+        std::vector<std::uint64_t> evicted;
+        auto allocated=pool_.allocate(fresh, &evicted);
         if(allocated.size()!=fresh)return false; // staged hit Leases restore refs on exit
         // Fresh allocation may evict old canonical pages. Their full-prefix
         // Host keys must not accumulate forever across distinct prompts.
-        if(fresh)forget_evicted_identities();
+        forget_evicted_identities(evicted);
         if(r.reserved==0){r.computed=hits.size()*block_size_;r.prefix_hits=hits.size();}
         for(auto& block:hits)r.blocks.push_back(std::move(block));
         for(auto& block:allocated)r.blocks.push_back(std::move(block));
@@ -102,14 +121,7 @@ public:
         // cannot become a completed/published prefix before real GPU completion.
         kv207::check(cudaStreamSynchronize(stream),"complete request KV writes");
         r.computed=r.reserved;
-        for(std::size_t i=0;i<r.computed/block_size_;++i){
-            auto [key,inserted]=identities_.emplace(identity(r,i),next_);
-            if(inserted)++next_;
-            auto canonical=pool_.find_cached(key->second);
-            // Identical requests may compute private duplicates concurrently in
-            // control order. Keep an existing canonical block immutable.
-            if(!canonical)pool_.publish(r.blocks[i],key->second);
-        }
+        for (std::size_t i = 0; i < r.computed / block_size_; ++i) publish_prefix(r, i);
     }
     kv207::Ticket attention(const std::string& id,const float* query,float* output,cudaStream_t stream){
         auto& r=requests_.at(id);

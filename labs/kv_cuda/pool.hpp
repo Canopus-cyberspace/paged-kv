@@ -110,15 +110,24 @@ class Pool {
     }
 public:
     Pool(int p,int b,int h,int d,const std::string& source):s_(std::make_shared<State>(p,b,h,d,source)) {}
-    std::vector<Lease> allocate(std::size_t count) {
-        s_->selected(); std::lock_guard<std::mutex> lock(s_->mutex);
+    std::vector<Lease> allocate(std::size_t count, std::vector<std::uint64_t>* evicted = nullptr) {
+        s_->selected();
+        if (count == 0) return {};
+        std::lock_guard<std::mutex> lock(s_->mutex);
         std::vector<int> ids;
         if (count>std::size_t(s_->P)) return {};
         for (int id=0;id<s_->P && ids.size()<count;++id) if (!s_->blocks[id].refs && s_->ready(s_->blocks[id])) ids.push_back(id);
         if (ids.size()!=count) return {};
-        std::vector<Lease> result; result.reserve(count); // allocation before mutating any block
+        std::vector<Lease> result;
+        result.reserve(count);
+        // Report keys only after the entire allocation can succeed.
+        if (evicted) evicted->reserve(evicted->size() + count);
         for (int id:ids) {
-            auto& b=s_->blocks[id]; if (b.key) s_->cache.erase(*b.key);
+            auto& b=s_->blocks[id];
+            if (b.key) {
+                if (evicted) evicted->push_back(*b.key);
+                s_->cache.erase(*b.key);
+            }
             b.key.reset(); b.refs=1; b.used=0; result.push_back(Lease(s_,id));
         }
         return result;
